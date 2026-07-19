@@ -12,6 +12,10 @@ import (
 
 type GPUProvisionConfigService interface {
 	GetOrDefault(ctx context.Context, serviceTag string) (*models.GPUProvisionConfig, error)
+	// GetPersisted returns the stored document only (nil, nil when none exists).
+	// Use this for optimistic concurrency — never GetOrDefault, which mints a
+	// fresh UpdatedAt on every call and false-conflicts first saves.
+	GetPersisted(ctx context.Context, serviceTag string) (*models.GPUProvisionConfig, error)
 	Upsert(ctx context.Context, cfg *models.GPUProvisionConfig) (*models.GPUProvisionConfig, error)
 	Validate(cfg *models.GPUProvisionConfig) error
 	WorkerEnv(cfg *models.GPUProvisionConfig) []string
@@ -26,7 +30,7 @@ func NewGPUProvisionConfigService(repo repository.GPUProvisionConfigRepository) 
 	return &gpuProvisionConfigService{repo: repo}
 }
 
-func (s *gpuProvisionConfigService) GetOrDefault(ctx context.Context, serviceTag string) (*models.GPUProvisionConfig, error) {
+func (s *gpuProvisionConfigService) GetPersisted(ctx context.Context, serviceTag string) (*models.GPUProvisionConfig, error) {
 	canonical := models.CanonicalGPUServiceTag(serviceTag)
 	cfg, err := s.repo.GetByServiceTag(ctx, canonical)
 	if err != nil {
@@ -39,9 +43,21 @@ func (s *gpuProvisionConfigService) GetOrDefault(ctx context.Context, serviceTag
 			return nil, err
 		}
 	}
+	if cfg == nil {
+		return nil, nil
+	}
+	cfg.Normalize()
+	cfg.ServiceTag = canonical
+	return cfg, nil
+}
+
+func (s *gpuProvisionConfigService) GetOrDefault(ctx context.Context, serviceTag string) (*models.GPUProvisionConfig, error) {
+	canonical := models.CanonicalGPUServiceTag(serviceTag)
+	cfg, err := s.GetPersisted(ctx, serviceTag)
+	if err != nil {
+		return nil, err
+	}
 	if cfg != nil {
-		cfg.Normalize()
-		cfg.ServiceTag = canonical
 		return cfg, nil
 	}
 	serviceName := models.ServiceTagToPipelineService[canonical]
@@ -51,8 +67,7 @@ func (s *gpuProvisionConfigService) GetOrDefault(ctx context.Context, serviceTag
 	if serviceName == "" {
 		serviceName = "sign_verify_vlm_gpu"
 	}
-	out := models.DefaultGPUProvisionConfig(canonical, serviceName)
-	return out, nil
+	return models.DefaultGPUProvisionConfig(canonical, serviceName), nil
 }
 
 func (s *gpuProvisionConfigService) Upsert(ctx context.Context, cfg *models.GPUProvisionConfig) (*models.GPUProvisionConfig, error) {

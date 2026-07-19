@@ -199,14 +199,15 @@ func (s *aiServicesFacade) UpdateProvision(ctx context.Context, actorEmail, apiI
 	if cfg == nil {
 		return nil, apperrors.NewAppError(apperrors.ErrValidation, http.StatusBadRequest, "provision config is required")
 	}
-	// Optimistic concurrency: reject when the stored config moved past the
-	// revision the caller loaded.
+	// Optimistic concurrency against the *persisted* revision only. Comparing
+	// against GetOrDefault false-fires on first save: defaults mint a new
+	// UpdatedAt every load, so Save always looks stale.
 	if expectedUpdatedAt != nil && s.provision != nil {
-		current, getErr := s.provision.GetOrDefault(ctx, tag)
+		current, getErr := s.provision.GetPersisted(ctx, tag)
 		if getErr != nil {
 			return nil, getErr
 		}
-		if current != nil && !current.UpdatedAt.Equal(*expectedUpdatedAt) {
+		if current != nil && !provisionRevisionEqual(current.UpdatedAt, *expectedUpdatedAt) {
 			return nil, apperrors.NewAppError(apperrors.ErrConflict, http.StatusConflict,
 				"provision config changed since it was loaded; refetch and retry")
 		}
@@ -224,6 +225,12 @@ func (s *aiServicesFacade) UpdateProvision(ctx context.Context, actorEmail, apiI
 	}
 	s.audit(ctx, actorEmail, "ai_services.provision.update", def.APIID, outcome, "", map[string]any{"gpuServiceTag": tag})
 	return updated, nil
+}
+
+// provisionRevisionEqual compares Mongo vs JSON timestamps. Clients usually
+// round to milliseconds; Equal() on raw times false-conflicts real edits.
+func provisionRevisionEqual(stored, expected time.Time) bool {
+	return stored.UTC().Truncate(time.Millisecond).Equal(expected.UTC().Truncate(time.Millisecond))
 }
 
 func (s *aiServicesFacade) IssueBetaKey(ctx context.Context, actorEmail, apiID, runtimeProfile string, req *models.GenerateBetaKeyRequest) (*models.GenerateBetaKeyResponse, error) {
