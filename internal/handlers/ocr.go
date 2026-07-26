@@ -313,10 +313,25 @@ func resolveOCRCharge(policy *models.ServicePolicy, pageCount int) int {
 	if pageCount < 1 {
 		pageCount = 1
 	}
-	if policy != nil && policy.Pricing != nil && strings.EqualFold(policy.Pricing.Mode, "per_page") {
-		return policy.PageCredits(defaultOCRCreditsPerPage) * pageCount
+	if policy == nil || policy.Pricing == nil {
+		return defaultOCRCreditsPerPage * pageCount
 	}
-	return policy.HitCredits(ocrCreditCost)
+	mode := strings.ToLower(strings.TrimSpace(policy.Pricing.Mode))
+	pageCharge := policy.PageCredits(defaultOCRCreditsPerPage) * pageCount
+	hitCharge := policy.HitCredits(ocrCreditCost)
+	switch mode {
+	case "per_hit":
+		return hitCharge
+	case "hybrid":
+		if hitCharge > pageCharge {
+			return hitCharge
+		}
+		return pageCharge
+	case "per_page", "":
+		return pageCharge
+	default:
+		return pageCharge
+	}
 }
 
 type resolvedOCRRuntime struct {

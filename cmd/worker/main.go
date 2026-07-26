@@ -41,8 +41,9 @@ func main() {
 	creditsRepo := repository.NewCreditsRepository(db.GetCollection("credits"))
 	jobSvc := services.NewJobService(jobRepo)
 	creditsSvc := services.NewCreditsService(creditsRepo, userRepo)
+	betaServiceSvc := services.NewBetaServiceService(betaServiceRepo)
 	provisionConfigSvc := services.NewGPUProvisionConfigService(provisionConfigRepo)
-	gpuPoolSvc := services.NewGPUPoolService(poolRepo, jobSvc, creditsSvc, provisionConfigSvc, cfg)
+	gpuPoolSvc := services.NewGPUPoolService(poolRepo, jobSvc, creditsSvc, provisionConfigSvc, cfg, betaServiceSvc)
 
 	registry := worker.NewRegistry()
 	workerhandlers.RegisterSystemHandlers(registry)

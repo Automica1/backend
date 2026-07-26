@@ -9,21 +9,65 @@ import (
 	apperrors "chi-mongo-backend/pkg/errors"
 )
 
-func (s *gpuPoolService) creditsPerMinute() int {
+func (s *gpuPoolService) billingPolicyFor(ctx context.Context, serviceTag string) *models.ServicePolicyPricing {
+	if s == nil || s.betaSvc == nil {
+		return nil
+	}
+	serviceName, err := s.resolveServiceName(serviceTag)
+	if err != nil {
+		return nil
+	}
+	service, err := s.betaSvc.GetActiveByServiceName(ctx, serviceName)
+	if err != nil || service == nil || service.ServicePolicy == nil {
+		if serviceTag == models.OCRGPUServiceTag {
+			service, err = s.betaSvc.GetActiveByServiceName(ctx, models.OCRServiceName)
+			if err != nil || service == nil || service.ServicePolicy == nil {
+				return nil
+			}
+		} else {
+			return nil
+		}
+	}
+	if service.ServicePolicy.Pricing == nil {
+		return nil
+	}
+	service.ServicePolicy.Pricing.Normalize()
+	return service.ServicePolicy.Pricing
+}
+
+func (s *gpuPoolService) creditsPerMinuteFor(ctx context.Context, serviceTag string) int {
+	if pricing := s.billingPolicyFor(ctx, serviceTag); pricing != nil && pricing.CreditsPerMinute != nil {
+		return *pricing.CreditsPerMinute
+	}
 	if s.cfg.Worker.CreditsPerMin > 0 {
 		return s.cfg.Worker.CreditsPerMin
 	}
 	return 2
 }
 
-func (s *gpuPoolService) minStartCredits() int {
+func (s *gpuPoolService) minStartCreditsFor(ctx context.Context, serviceTag string) int {
+	if pricing := s.billingPolicyFor(ctx, serviceTag); pricing != nil {
+		min := 0
+		if pricing.StartupCredits != nil {
+			min = *pricing.StartupCredits
+		}
+		if pricing.CreditsPerMinute != nil && *pricing.CreditsPerMinute > min {
+			min = *pricing.CreditsPerMinute
+		}
+		if min > 0 {
+			return min
+		}
+	}
 	if s.cfg.Worker.MinStartCredits > 0 {
 		return s.cfg.Worker.MinStartCredits
 	}
 	return 30
 }
 
-func (s *gpuPoolService) startupCredits() int {
+func (s *gpuPoolService) startupCreditsFor(ctx context.Context, serviceTag string) int {
+	if pricing := s.billingPolicyFor(ctx, serviceTag); pricing != nil && pricing.StartupCredits != nil {
+		return *pricing.StartupCredits
+	}
 	if s.cfg.Worker.StartupCredits > 0 {
 		return s.cfg.Worker.StartupCredits
 	}
@@ -81,7 +125,7 @@ func (s *gpuPoolService) chargeSessionStartup(ctx context.Context, serviceTag, u
 		return nil
 	}
 
-	amount := s.startupCredits()
+	amount := s.startupCreditsFor(ctx, serviceTag)
 	if eligible, _, skip := s.reconnectWindow(ctx, pool, userID); skip && eligible {
 		_, err = s.poolRepo.UpdateActiveSession(ctx, serviceTag, userID, func(s *models.GPUPoolSession) {
 			s.CreditsStartupCharged = amount
@@ -248,10 +292,10 @@ func (s *gpuPoolService) checkStartCredits(ctx context.Context, userID, serviceT
 	if err != nil {
 		return err
 	}
-	min := s.minStartCredits()
+	min := s.minStartCreditsFor(ctx, serviceTag)
 	pool, _ := s.poolRepo.GetByServiceTag(ctx, serviceTag)
 	if eligible, _, _ := s.reconnectWindow(ctx, pool, userID); eligible {
-		min = s.creditsPerMinute()
+		min = s.creditsPerMinuteFor(ctx, serviceTag)
 	}
 	if balance.Credits < min {
 		return apperrors.NewAppError(
@@ -346,7 +390,7 @@ func (s *gpuPoolService) deductSessionCredits(ctx context.Context, userID string
 }
 
 func (s *gpuPoolService) chargeInterval(ctx context.Context, serviceTag, userID string) error {
-	amount := s.creditsPerMinute()
+	amount := s.creditsPerMinuteFor(ctx, serviceTag)
 	if err := s.deductSessionCredits(ctx, userID, amount); err != nil {
 		return err
 	}

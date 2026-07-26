@@ -187,9 +187,10 @@ func TestProcessOCRRejectsDocumentOverDefaultPageLimit(t *testing.T) {
 	}
 }
 
-func TestProcessOCRUsesPerHitForInvalidPricingMode(t *testing.T) {
+func TestProcessOCRUsesPerPageForInvalidPricingMode(t *testing.T) {
 	credits := &ocrTestCreditsService{balance: 10}
 	hitCredits := 4
+	pageCredits := 2
 	handler := NewOCRHandler(
 		credits,
 		nil,
@@ -205,7 +206,7 @@ func TestProcessOCRUsesPerHitForInvalidPricingMode(t *testing.T) {
 			service: &models.BetaService{
 				ServiceName: models.OCRServiceName,
 				ServicePolicy: &models.ServicePolicy{
-					Pricing: &models.ServicePolicyPricing{Mode: "bad-mode", CreditsPerHit: &hitCredits},
+					Pricing: &models.ServicePolicyPricing{Mode: "bad-mode", CreditsPerHit: &hitCredits, CreditsPerPage: &pageCredits},
 				},
 			},
 		},
@@ -224,8 +225,51 @@ func TestProcessOCRUsesPerHitForInvalidPricingMode(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
-	if credits.lastDeductAmount != 4 {
-		t.Fatalf("deduct amount = %d, want 4", credits.lastDeductAmount)
+	if credits.lastDeductAmount != 6 {
+		t.Fatalf("deduct amount = %d, want 6", credits.lastDeductAmount)
+	}
+}
+
+func TestProcessOCRUsesHybridMaxCharge(t *testing.T) {
+	credits := &ocrTestCreditsService{balance: 20}
+	hitCredits := 7
+	pageCredits := 2
+	handler := NewOCRHandler(
+		credits,
+		nil,
+		&ocrTestAPIService{result: &models.OCRResult{
+			ReqID:   "req-6",
+			Success: true,
+			Status:  "completed",
+			Data:    models.OCRData{Text: "hello", Blocks: []map[string]interface{}{}},
+		}},
+		&ocrTestGPUPoolService{},
+		&ocrTestUsageService{},
+		&ocrTestBetaServiceService{
+			service: &models.BetaService{
+				ServiceName: models.OCRServiceName,
+				ServicePolicy: &models.ServicePolicy{
+					Pricing: &models.ServicePolicyPricing{Mode: "hybrid", CreditsPerHit: &hitCredits, CreditsPerPage: &pageCredits},
+				},
+			},
+		},
+	)
+
+	body := bytes.NewBufferString(`{"req_id":"req-6","doc_base64":"` + ocrTestPDFBase64(2) + `"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ocr", body)
+	req = req.WithContext(context.WithValue(req.Context(), middleware.GuestPassContextKey, &models.GuestPass{
+		WalletUserID: "wallet-1",
+		IsActive:     true,
+	}))
+	rec := httptest.NewRecorder()
+
+	handler.ProcessOCR(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if credits.lastDeductAmount != 7 {
+		t.Fatalf("deduct amount = %d, want 7", credits.lastDeductAmount)
 	}
 }
 
