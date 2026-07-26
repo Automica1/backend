@@ -3,8 +3,10 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,7 +37,7 @@ func TestProcessOCRDoesNotDeductCreditsOnFailedOCR(t *testing.T) {
 		&ocrTestBetaServiceService{},
 	)
 
-	body := bytes.NewBufferString(`{"req_id":"req-1","doc_base64":"valid-base64-ish"}`)
+	body := bytes.NewBufferString(`{"req_id":"req-1","doc_base64":"` + ocrTestPDFBase64(1) + `"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/ocr", body)
 	req = req.WithContext(context.WithValue(req.Context(), middleware.GuestPassContextKey, &models.GuestPass{
 		WalletUserID: "wallet-1",
@@ -64,9 +66,9 @@ func TestProcessOCRDoesNotDeductCreditsOnFailedOCR(t *testing.T) {
 	}
 }
 
-func TestProcessOCRUsesServicePolicyCredits(t *testing.T) {
+func TestProcessOCRUsesPerPageServicePolicyCredits(t *testing.T) {
 	credits := &ocrTestCreditsService{balance: 10}
-	hitCredits := 2
+	pageCredits := 2
 	handler := NewOCRHandler(
 		credits,
 		nil,
@@ -86,13 +88,13 @@ func TestProcessOCRUsesServicePolicyCredits(t *testing.T) {
 			service: &models.BetaService{
 				ServiceName: models.OCRServiceName,
 				ServicePolicy: &models.ServicePolicy{
-					Pricing: &models.ServicePolicyPricing{CreditsPerHit: &hitCredits},
+					Pricing: &models.ServicePolicyPricing{Mode: "per_page", CreditsPerPage: &pageCredits},
 				},
 			},
 		},
 	)
 
-	body := bytes.NewBufferString(`{"req_id":"req-2","doc_base64":"valid-base64-ish"}`)
+	body := bytes.NewBufferString(`{"req_id":"req-2","doc_base64":"` + ocrTestPDFBase64(3) + `"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/ocr", body)
 	req = req.WithContext(context.WithValue(req.Context(), middleware.GuestPassContextKey, &models.GuestPass{
 		WalletUserID: "wallet-1",
@@ -105,8 +107,8 @@ func TestProcessOCRUsesServicePolicyCredits(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
-	if credits.lastDeductAmount != 2 {
-		t.Fatalf("deduct amount = %d, want 2", credits.lastDeductAmount)
+	if credits.lastDeductAmount != 6 {
+		t.Fatalf("deduct amount = %d, want 6", credits.lastDeductAmount)
 	}
 }
 
@@ -156,8 +158,92 @@ func TestProcessOCRRejectsDocumentOverConfiguredUploadLimit(t *testing.T) {
 	}
 }
 
+func TestProcessOCRRejectsDocumentOverDefaultPageLimit(t *testing.T) {
+	credits := &ocrTestCreditsService{balance: 100}
+	handler := NewOCRHandler(
+		credits,
+		nil,
+		&ocrTestAPIService{},
+		&ocrTestGPUPoolService{},
+		&ocrTestUsageService{},
+		&ocrTestBetaServiceService{},
+	)
+
+	body := bytes.NewBufferString(`{"req_id":"req-4","doc_base64":"` + ocrTestPDFBase64(11) + `"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ocr", body)
+	req = req.WithContext(context.WithValue(req.Context(), middleware.GuestPassContextKey, &models.GuestPass{
+		WalletUserID: "wallet-1",
+		IsActive:     true,
+	}))
+	rec := httptest.NewRecorder()
+
+	handler.ProcessOCR(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+	if credits.deductCalls != 0 {
+		t.Fatalf("DeductCredits calls = %d, want 0", credits.deductCalls)
+	}
+}
+
+func TestProcessOCRUsesPerHitForInvalidPricingMode(t *testing.T) {
+	credits := &ocrTestCreditsService{balance: 10}
+	hitCredits := 4
+	handler := NewOCRHandler(
+		credits,
+		nil,
+		&ocrTestAPIService{result: &models.OCRResult{
+			ReqID:   "req-5",
+			Success: true,
+			Status:  "completed",
+			Data:    models.OCRData{Text: "hello", Blocks: []map[string]interface{}{}},
+		}},
+		&ocrTestGPUPoolService{},
+		&ocrTestUsageService{},
+		&ocrTestBetaServiceService{
+			service: &models.BetaService{
+				ServiceName: models.OCRServiceName,
+				ServicePolicy: &models.ServicePolicy{
+					Pricing: &models.ServicePolicyPricing{Mode: "bad-mode", CreditsPerHit: &hitCredits},
+				},
+			},
+		},
+	)
+
+	body := bytes.NewBufferString(`{"req_id":"req-5","doc_base64":"` + ocrTestPDFBase64(3) + `"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ocr", body)
+	req = req.WithContext(context.WithValue(req.Context(), middleware.GuestPassContextKey, &models.GuestPass{
+		WalletUserID: "wallet-1",
+		IsActive:     true,
+	}))
+	rec := httptest.NewRecorder()
+
+	handler.ProcessOCR(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if credits.lastDeductAmount != 4 {
+		t.Fatalf("deduct amount = %d, want 4", credits.lastDeductAmount)
+	}
+}
+
 func bigBase64Payload() string {
-	return strings.Repeat("QUFB", 400000)
+	pdf := "%PDF-1.4\n2 0 obj\n<< /Type /Page /Parent 1 0 R >>\nendobj\n%" + strings.Repeat("A", 2*1024*1024) + "\n%%EOF\n"
+	return base64.StdEncoding.EncodeToString([]byte(pdf))
+}
+
+func ocrTestPDFBase64(pages int) string {
+	var b strings.Builder
+	b.WriteString("%PDF-1.4\n")
+	for i := 1; i <= pages; i++ {
+		fmt.Fprintf(&b, "%d 0 obj\n<< /Type /Page /Parent 1 0 R >>\nendobj\n", i+1)
+	}
+	b.WriteString("1 0 obj\n<< /Type /Pages /Count ")
+	fmt.Fprintf(&b, "%d", pages)
+	b.WriteString(" >>\nendobj\n%%EOF\n")
+	return base64.StdEncoding.EncodeToString([]byte(b.String()))
 }
 
 type ocrTestCreditsService struct {
@@ -189,7 +275,7 @@ type ocrTestAPIService struct {
 	err    error
 }
 
-func (s *ocrTestAPIService) ProcessOCR(ctx context.Context, req *models.OCRRequest) (*models.OCRResult, error) {
+func (s *ocrTestAPIService) ProcessOCR(ctx context.Context, req *models.OCRRequest, opts ...models.OCRRuntimeOptions) (*models.OCRResult, error) {
 	return s.result, s.err
 }
 
@@ -205,9 +291,19 @@ func (s *ocrTestGPUPoolService) Stop(ctx context.Context, userID, serviceTag str
 
 func (s *ocrTestGPUPoolService) GetStatus(ctx context.Context, userID, serviceTag string) (*models.GPUPoolStatusResponse, error) {
 	return &models.GPUPoolStatusResponse{
-		ServiceTag: serviceTag,
-		State:      models.GPUPoolStateReady,
-		UserActive: true,
+		ServiceTag:   serviceTag,
+		State:        models.GPUPoolStateReady,
+		UserActive:   true,
+		RuntimeFacet: models.OCRRuntimeFacetGPUPool,
+	}, nil
+}
+
+func (s *ocrTestGPUPoolService) BindRuntimeFacet(ctx context.Context, serviceTag, userID, facet, reason string) (*models.GPUPoolStatusResponse, error) {
+	return &models.GPUPoolStatusResponse{
+		ServiceTag:   serviceTag,
+		State:        models.GPUPoolStateReady,
+		UserActive:   true,
+		RuntimeFacet: facet,
 	}, nil
 }
 

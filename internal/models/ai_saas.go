@@ -89,21 +89,22 @@ type AISaaSPublicSummary struct {
 }
 
 type AISaaSPolicySummary struct {
-	Source           string   `json:"source,omitempty"`
-	HasPolicy        bool     `json:"hasPolicy"`
-	Summary          string   `json:"summary,omitempty"`
-	MaxUploadSizeMB  *int     `json:"maxUploadSizeMB,omitempty"`
-	MaxPages         *int     `json:"maxPages,omitempty"`
-	MaxFiles         *int     `json:"maxFiles,omitempty"`
-	AllowedFormats   []string `json:"allowedFormats,omitempty"`
-	PricingMode      string   `json:"pricingMode,omitempty"`
-	CreditsPerHit    *int     `json:"creditsPerHit,omitempty"`
-	CreditsPerPage   *int     `json:"creditsPerPage,omitempty"`
-	StartupCredits   *int     `json:"startupCredits,omitempty"`
-	CreditsPerMinute *int     `json:"creditsPerMinute,omitempty"`
-	Notes            string   `json:"notes,omitempty"`
-	Configurable     bool     `json:"configurable"`
-	BlockedBy        string   `json:"blockedBy,omitempty"`
+	Source           string                `json:"source,omitempty"`
+	HasPolicy        bool                  `json:"hasPolicy"`
+	Summary          string                `json:"summary,omitempty"`
+	MaxUploadSizeMB  *int                  `json:"maxUploadSizeMB,omitempty"`
+	MaxPages         *int                  `json:"maxPages,omitempty"`
+	MaxFiles         *int                  `json:"maxFiles,omitempty"`
+	AllowedFormats   []string              `json:"allowedFormats,omitempty"`
+	PricingMode      string                `json:"pricingMode,omitempty"`
+	CreditsPerHit    *int                  `json:"creditsPerHit,omitempty"`
+	CreditsPerPage   *int                  `json:"creditsPerPage,omitempty"`
+	StartupCredits   *int                  `json:"startupCredits,omitempty"`
+	CreditsPerMinute *int                  `json:"creditsPerMinute,omitempty"`
+	Runtime          *ServicePolicyRuntime `json:"runtime,omitempty"`
+	Notes            string                `json:"notes,omitempty"`
+	Configurable     bool                  `json:"configurable"`
+	BlockedBy        string                `json:"blockedBy,omitempty"`
 }
 
 type AISaaSAccessSummary struct {

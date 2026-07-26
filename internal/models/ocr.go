@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -11,6 +12,9 @@ import (
 const (
 	OCRServiceName   = "ocr"
 	OCRGPUServiceTag = "ocr-gpu"
+
+	OCRRuntimeFacetDirectAPI = "direct_api"
+	OCRRuntimeFacetGPUPool   = "gpu_pool"
 )
 
 type OCRRequest struct {
@@ -30,6 +34,16 @@ type OCRResult struct {
 	Message        string  `json:"message,omitempty"`
 	Data           OCRData `json:"data"`
 	UpstreamStatus int     `json:"-"`
+	RuntimeFacet   string  `json:"-"`
+	FailoverReason string  `json:"-"`
+}
+
+type OCRRuntimeOptions struct {
+	Facet         string
+	AllowFailover bool
+	DirectAPIURL  string
+	FallbackURL   string
+	Timeout       time.Duration
 }
 
 type OCRResponse struct {
@@ -38,6 +52,21 @@ type OCRResponse struct {
 	RemainingCredits int        `json:"remainingCredits"`
 	OCRResult        *OCRResult `json:"ocrResult"`
 	ProcessedAt      time.Time  `json:"processedAt"`
+}
+
+type OCRDocumentFormat string
+
+const (
+	OCRDocumentFormatPDF  OCRDocumentFormat = "pdf"
+	OCRDocumentFormatJPG  OCRDocumentFormat = "jpg"
+	OCRDocumentFormatJPEG OCRDocumentFormat = "jpeg"
+	OCRDocumentFormatPNG  OCRDocumentFormat = "png"
+)
+
+type OCRDocumentPreflight struct {
+	SizeBytes int
+	Format    OCRDocumentFormat
+	PageCount int
 }
 
 type OCRGPURequiredResponse struct {
@@ -63,29 +92,66 @@ func (r *OCRRequest) Validate() error {
 	return nil
 }
 
-// ValidateWithPolicy applies the request-level policy checks that are cheap and reliable
-// at request time. Page-count enforcement is intentionally deferred because the current
-// OCR request contract does not expose a trustworthy page count without a heavier parser.
 func (r *OCRRequest) ValidateWithPolicy(policy *ServicePolicy) error {
+	_, err := r.PreflightWithPolicy(policy)
+	return err
+}
+
+func (r *OCRRequest) PreflightWithPolicy(policy *ServicePolicy) (*OCRDocumentPreflight, error) {
 	if err := r.Validate(); err != nil {
-		return err
-	}
-	if policy == nil || policy.Limits == nil || policy.Limits.MaxUploadSizeMB == nil {
-		return nil
+		return nil, err
 	}
 
-	sizeBytes, err := r.decodedDocumentSizeBytes()
+	data, err := r.decodedDocumentBytes()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	maxBytes := *policy.Limits.MaxUploadSizeMB * 1024 * 1024
-	if sizeBytes > maxBytes {
-		return fmt.Errorf("document exceeds max upload size of %d MB", *policy.Limits.MaxUploadSizeMB)
+
+	format, err := detectOCRDocumentFormat(data)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if err := validateOCRAllowedFormat(format, policy); err != nil {
+		return nil, err
+	}
+
+	pageCount, err := countOCRDocumentPages(data, format)
+	if err != nil {
+		return nil, err
+	}
+	preflight := &OCRDocumentPreflight{
+		SizeBytes: len(data),
+		Format:    format,
+		PageCount: pageCount,
+	}
+
+	if policy == nil || policy.Limits == nil {
+		return preflight, nil
+	}
+	if policy.Limits.MaxFiles != nil && *policy.Limits.MaxFiles < 1 {
+		return nil, fmt.Errorf("document exceeds max file limit of %d", *policy.Limits.MaxFiles)
+	}
+	if policy.Limits.MaxUploadSizeMB != nil {
+		maxBytes := *policy.Limits.MaxUploadSizeMB * 1024 * 1024
+		if preflight.SizeBytes > maxBytes {
+			return nil, fmt.Errorf("document exceeds max upload size of %d MB", *policy.Limits.MaxUploadSizeMB)
+		}
+	}
+	if policy.Limits.MaxPages != nil && preflight.PageCount > *policy.Limits.MaxPages {
+		return nil, fmt.Errorf("document exceeds max page limit of %d", *policy.Limits.MaxPages)
+	}
+	return preflight, nil
 }
 
 func (r *OCRRequest) decodedDocumentSizeBytes() (int, error) {
+	decoded, err := r.decodedDocumentBytes()
+	if err != nil {
+		return 0, err
+	}
+	return len(decoded), nil
+}
+
+func (r *OCRRequest) decodedDocumentBytes() ([]byte, error) {
 	payload := strings.TrimSpace(r.DocBase64)
 	if idx := strings.Index(payload, ","); idx > 0 {
 		prefix := strings.ToLower(payload[:idx])
@@ -94,7 +160,7 @@ func (r *OCRRequest) decodedDocumentSizeBytes() (int, error) {
 		}
 	}
 	if payload == "" {
-		return 0, errors.New("doc_base64 is required and cannot be empty")
+		return nil, errors.New("doc_base64 is required and cannot be empty")
 	}
 
 	for _, decoder := range []func(string) ([]byte, error){
@@ -104,8 +170,55 @@ func (r *OCRRequest) decodedDocumentSizeBytes() (int, error) {
 		base64.RawURLEncoding.DecodeString,
 	} {
 		if decoded, err := decoder(payload); err == nil {
-			return len(decoded), nil
+			return decoded, nil
 		}
 	}
-	return 0, errors.New("doc_base64 is not valid base64")
+	return nil, errors.New("doc_base64 is not valid base64")
+}
+
+func detectOCRDocumentFormat(data []byte) (OCRDocumentFormat, error) {
+	if len(data) >= 4 && string(data[:4]) == "%PDF" {
+		return OCRDocumentFormatPDF, nil
+	}
+	if len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n" {
+		return OCRDocumentFormatPNG, nil
+	}
+	if len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff {
+		return OCRDocumentFormatJPG, nil
+	}
+	return "", errors.New("document format is not supported")
+}
+
+func validateOCRAllowedFormat(format OCRDocumentFormat, policy *ServicePolicy) error {
+	if policy == nil || policy.Limits == nil || len(policy.Limits.AllowedFormats) == 0 {
+		return nil
+	}
+	for _, allowed := range policy.Limits.AllowedFormats {
+		normalized := strings.ToLower(strings.TrimSpace(allowed))
+		if normalized == string(format) {
+			return nil
+		}
+		if format == OCRDocumentFormatJPG && normalized == string(OCRDocumentFormatJPEG) {
+			return nil
+		}
+		if format == OCRDocumentFormatJPEG && normalized == string(OCRDocumentFormatJPG) {
+			return nil
+		}
+	}
+	return fmt.Errorf("document format %s is not allowed", format)
+}
+
+func countOCRDocumentPages(data []byte, format OCRDocumentFormat) (int, error) {
+	switch format {
+	case OCRDocumentFormatPDF:
+		count := len(regexp.MustCompile(`/Type\s*/Page\b`).FindAll(data, -1))
+		if count == 0 {
+			return 0, errors.New("could not determine PDF page count")
+		}
+		return count, nil
+	case OCRDocumentFormatJPG, OCRDocumentFormatJPEG, OCRDocumentFormatPNG:
+		return 1, nil
+	default:
+		return 0, errors.New("document format is not supported")
+	}
 }

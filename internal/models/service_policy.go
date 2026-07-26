@@ -9,6 +9,7 @@ import (
 type ServicePolicy struct {
 	Limits  *ServicePolicyLimits  `bson:"limits,omitempty" json:"limits,omitempty"`
 	Pricing *ServicePolicyPricing `bson:"pricing,omitempty" json:"pricing,omitempty"`
+	Runtime *ServicePolicyRuntime `bson:"runtime,omitempty" json:"runtime,omitempty"`
 	Notes   string                `bson:"notes,omitempty" json:"notes,omitempty"`
 }
 
@@ -27,6 +28,30 @@ type ServicePolicyPricing struct {
 	CreditsPerMinute *int   `bson:"creditsPerMinute,omitempty" json:"creditsPerMinute,omitempty"`
 }
 
+type ServicePolicyRuntime struct {
+	RequiresSession       *bool                   `bson:"requiresSession,omitempty" json:"requiresSession,omitempty"`
+	FacetPriority         []string                `bson:"facetPriority,omitempty" json:"facetPriority,omitempty"`
+	FailoverEnabled       *bool                   `bson:"failoverEnabled,omitempty" json:"failoverEnabled,omitempty"`
+	FailbackWithinSession *bool                   `bson:"failbackWithinSession,omitempty" json:"failbackWithinSession,omitempty"`
+	Facets                map[string]RuntimeFacet `bson:"facets,omitempty" json:"facets,omitempty"`
+	Safety                *RuntimeSafetyPolicy    `bson:"safety,omitempty" json:"safety,omitempty"`
+}
+
+type RuntimeFacet struct {
+	Enabled                *bool  `bson:"enabled,omitempty" json:"enabled,omitempty"`
+	URL                    string `bson:"url,omitempty" json:"url,omitempty"`
+	HealthCheckEnabled     *bool  `bson:"healthCheckEnabled,omitempty" json:"healthCheckEnabled,omitempty"`
+	RequestTimeoutSeconds  *int   `bson:"requestTimeoutSeconds,omitempty" json:"requestTimeoutSeconds,omitempty"`
+	StopEndsProvider       *bool  `bson:"stopEndsProvider,omitempty" json:"stopEndsProvider,omitempty"`
+	AnonymousHeaderProfile string `bson:"anonymousHeaderProfile,omitempty" json:"anonymousHeaderProfile,omitempty"`
+}
+
+type RuntimeSafetyPolicy struct {
+	ForbiddenRoutes       []string `bson:"forbiddenRoutes,omitempty" json:"forbiddenRoutes,omitempty"`
+	RandomReqIDRequired   *bool    `bson:"randomReqIdRequired,omitempty" json:"randomReqIdRequired,omitempty"`
+	RedactDocumentContent *bool    `bson:"redactDocumentContent,omitempty" json:"redactDocumentContent,omitempty"`
+}
+
 func (p *ServicePolicy) Normalize() {
 	if p == nil {
 		return
@@ -37,6 +62,9 @@ func (p *ServicePolicy) Normalize() {
 	}
 	if p.Pricing != nil {
 		p.Pricing.Normalize()
+	}
+	if p.Runtime != nil {
+		p.Runtime.Normalize()
 	}
 }
 
@@ -52,6 +80,11 @@ func (p *ServicePolicy) Validate() error {
 	}
 	if p.Pricing != nil {
 		if err := p.Pricing.Validate(); err != nil {
+			return err
+		}
+	}
+	if p.Runtime != nil {
+		if err := p.Runtime.Validate(); err != nil {
 			return err
 		}
 	}
@@ -113,6 +146,90 @@ func (p *ServicePolicyPricing) Validate() error {
 		return errors.New("pricing.creditsPerMinute cannot be negative")
 	}
 	return nil
+}
+
+func (r *ServicePolicyRuntime) Normalize() {
+	if r == nil {
+		return
+	}
+	seen := map[string]bool{}
+	priority := make([]string, 0, len(r.FacetPriority))
+	for _, facet := range r.FacetPriority {
+		facet = strings.TrimSpace(strings.ToLower(facet))
+		if facet == "" || seen[facet] {
+			continue
+		}
+		seen[facet] = true
+		priority = append(priority, facet)
+	}
+	r.FacetPriority = priority
+	normalized := map[string]RuntimeFacet{}
+	for name, facet := range r.Facets {
+		key := strings.TrimSpace(strings.ToLower(name))
+		if key == "" {
+			continue
+		}
+		facet.Normalize()
+		normalized[key] = facet
+	}
+	if len(normalized) > 0 {
+		r.Facets = normalized
+	}
+	if r.Safety != nil {
+		r.Safety.Normalize()
+	}
+}
+
+func (r *ServicePolicyRuntime) Validate() error {
+	if r == nil {
+		return nil
+	}
+	for _, facet := range r.FacetPriority {
+		if facet != "direct_api" && facet != "gpu_pool" {
+			return errors.New("runtime.facetPriority supports direct_api and gpu_pool")
+		}
+	}
+	for name, facet := range r.Facets {
+		if name != "direct_api" && name != "gpu_pool" {
+			return errors.New("runtime.facets supports direct_api and gpu_pool")
+		}
+		if err := facet.Validate(); err != nil {
+			return fmt.Errorf("runtime.facets.%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func (f *RuntimeFacet) Normalize() {
+	if f == nil {
+		return
+	}
+	f.URL = strings.TrimSpace(f.URL)
+	f.AnonymousHeaderProfile = strings.TrimSpace(strings.ToLower(f.AnonymousHeaderProfile))
+}
+
+func (f RuntimeFacet) Validate() error {
+	if f.RequestTimeoutSeconds != nil && *f.RequestTimeoutSeconds <= 0 {
+		return errors.New("requestTimeoutSeconds must be greater than 0")
+	}
+	return nil
+}
+
+func (s *RuntimeSafetyPolicy) Normalize() {
+	if s == nil {
+		return
+	}
+	routes := make([]string, 0, len(s.ForbiddenRoutes))
+	seen := map[string]bool{}
+	for _, route := range s.ForbiddenRoutes {
+		route = strings.TrimSpace(route)
+		if route == "" || seen[route] {
+			continue
+		}
+		seen[route] = true
+		routes = append(routes, route)
+	}
+	s.ForbiddenRoutes = routes
 }
 
 func (p *ServicePolicy) HitCredits(defaultValue int) int {

@@ -22,6 +22,9 @@ type GPUPoolSession struct {
 	UserID                string     `bson:"userId" json:"userId"`
 	StartedAt             time.Time  `bson:"startedAt" json:"startedAt"`
 	StoppedAt             *time.Time `bson:"stoppedAt,omitempty" json:"stoppedAt,omitempty"`
+	RuntimeFacet          string     `bson:"runtimeFacet,omitempty" json:"-"`
+	RuntimeBoundAt        *time.Time `bson:"runtimeBoundAt,omitempty" json:"-"`
+	RuntimeFailoverReason string     `bson:"runtimeFailoverReason,omitempty" json:"-"`
 	CreditsMeterID        string     `bson:"creditsMeterId,omitempty" json:"creditsMeterId,omitempty"`
 	BillingStartedAt      *time.Time `bson:"billingStartedAt,omitempty" json:"billingStartedAt,omitempty"`
 	CreditsCharged        int        `bson:"creditsCharged" json:"creditsCharged"`
@@ -218,6 +221,7 @@ type GPUPoolStatusResponse struct {
 	SessionEndReason  string     `json:"sessionEndReason,omitempty"`
 	ReconnectEligible bool       `json:"reconnectEligible"`
 	ReconnectUntil    *time.Time `json:"reconnectUntil,omitempty"`
+	RuntimeFacet      string     `json:"-"`
 }
 
 // Canonical GPU / beta tags for signature-verification.

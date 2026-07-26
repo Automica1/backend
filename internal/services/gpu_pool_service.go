@@ -41,6 +41,7 @@ type GPUPoolService interface {
 	HandleProvisionFailed(ctx context.Context, serviceTag string) error
 	OnProvisionSkippedNoSessions(ctx context.Context, serviceTag string) error
 	HandleProvisionNoSessions(ctx context.Context, serviceTag string, afterPipeline bool) (continueProvision bool, err error)
+	BindRuntimeFacet(ctx context.Context, serviceTag, userID, facet, reason string) (*models.GPUPoolStatusResponse, error)
 }
 
 type gpuPoolService struct {
@@ -48,11 +49,16 @@ type gpuPoolService struct {
 	jobSvc     JobService
 	creditsSvc CreditsService
 	policySvc  GPUProvisionConfigService
+	betaSvc    BetaServiceService
 	cfg        *config.Config
 }
 
-func NewGPUPoolService(poolRepo repository.GPUPoolRepository, jobSvc JobService, creditsSvc CreditsService, policySvc GPUProvisionConfigService, cfg *config.Config) GPUPoolService {
-	return &gpuPoolService{poolRepo: poolRepo, jobSvc: jobSvc, creditsSvc: creditsSvc, policySvc: policySvc, cfg: cfg}
+func NewGPUPoolService(poolRepo repository.GPUPoolRepository, jobSvc JobService, creditsSvc CreditsService, policySvc GPUProvisionConfigService, cfg *config.Config, betaSvc ...BetaServiceService) GPUPoolService {
+	s := &gpuPoolService{poolRepo: poolRepo, jobSvc: jobSvc, creditsSvc: creditsSvc, policySvc: policySvc, cfg: cfg}
+	if len(betaSvc) > 0 {
+		s.betaSvc = betaSvc[0]
+	}
+	return s
 }
 
 func (s *gpuPoolService) resolveServiceName(serviceTag string) (string, error) {
@@ -1031,6 +1037,104 @@ func gpuPoolReattachedSession(userActive bool, hasActiveSession bool, freshSessi
 	return userActive && hasActiveSession && !freshSessionStart
 }
 
+func activeSessionRuntimeFacet(sess *models.GPUPoolSession) string {
+	if sess == nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(sess.RuntimeFacet)) {
+	case models.OCRRuntimeFacetDirectAPI:
+		return models.OCRRuntimeFacetDirectAPI
+	case models.OCRRuntimeFacetGPUPool:
+		return models.OCRRuntimeFacetGPUPool
+	default:
+		return ""
+	}
+}
+
+func runtimeBool(value *bool, fallback bool) bool {
+	if value == nil {
+		return fallback
+	}
+	return *value
+}
+
+func runtimeFacetEnabled(policy *models.ServicePolicy, facet string, fallback bool) bool {
+	if policy == nil || policy.Runtime == nil || policy.Runtime.Facets == nil {
+		return fallback
+	}
+	cfg, ok := policy.Runtime.Facets[facet]
+	if !ok {
+		return fallback
+	}
+	return runtimeBool(cfg.Enabled, fallback)
+}
+
+func runtimePriorityPrefersDirect(policy *models.ServicePolicy) bool {
+	if policy == nil || policy.Runtime == nil || len(policy.Runtime.FacetPriority) == 0 {
+		return true
+	}
+	for _, facet := range policy.Runtime.FacetPriority {
+		switch strings.ToLower(strings.TrimSpace(facet)) {
+		case models.OCRRuntimeFacetDirectAPI:
+			return true
+		case models.OCRRuntimeFacetGPUPool:
+			return false
+		}
+	}
+	return true
+}
+
+func (s *gpuPoolService) ocrPolicy(ctx context.Context) *models.ServicePolicy {
+	if s == nil || s.betaSvc == nil {
+		return nil
+	}
+	service, err := s.betaSvc.GetActiveByServiceName(ctx, models.OCRServiceName)
+	if err != nil || service == nil {
+		return nil
+	}
+	return service.ServicePolicy
+}
+
+func (s *gpuPoolService) ocrDirectAPISessionEnabled(ctx context.Context) bool {
+	policy := s.ocrPolicy(ctx)
+	if policy != nil {
+		return runtimeFacetEnabled(policy, models.OCRRuntimeFacetDirectAPI, true) && runtimePriorityPrefersDirect(policy)
+	}
+	if strings.EqualFold(os.Getenv("OCR_DIRECT_API_START_SESSION_ENABLED"), "false") {
+		return false
+	}
+	if strings.EqualFold(os.Getenv("OCR_PROVIDER_MODE"), ocrProviderModeFallbackOnly) {
+		return false
+	}
+	return strings.TrimSpace(os.Getenv("OCR_PRIMARY_URL")) != ""
+}
+
+func (s *gpuPoolService) prepareDirectOCRRuntime(ctx context.Context, pool *models.GPUPool) (*models.GPUPool, error) {
+	if pool == nil || pool.ServiceTag != models.OCRGPUServiceTag {
+		return pool, nil
+	}
+	if pool.State == models.GPUPoolStateReady {
+		return pool, nil
+	}
+	if pool.State == models.GPUPoolStateDraining {
+		return pool, nil
+	}
+	if pool.NodeID != "" || pool.PublicIP != "" {
+		return pool, nil
+	}
+	_, _ = s.jobSvc.CancelPendingByIdempotencyKey(ctx, s.provisionKey(pool.ServiceTag))
+	_, _ = s.jobSvc.CancelRunningByIdempotencyKey(ctx, s.provisionKey(pool.ServiceTag))
+	now := time.Now().UTC()
+	return s.poolRepo.Update(ctx, pool.ServiceTag, map[string]any{
+		"state":        models.GPUPoolStateReady,
+		"provider":     models.OCRRuntimeFacetDirectAPI,
+		"readyAt":      now,
+		"nodeOwner":    models.GPUPoolNodeOwnerAdmin,
+		"lastError":    "",
+		"lastErrorRaw": "",
+	})
+}
+
 func (s *gpuPoolService) toStatus(ctx context.Context, pool *models.GPUPool, userID string, opts ...gpuPoolStatusOpts) *models.GPUPoolStatusResponse {
 	var o gpuPoolStatusOpts
 	if len(opts) > 0 {
@@ -1087,6 +1191,7 @@ func (s *gpuPoolService) toStatus(ctx context.Context, pool *models.GPUPool, use
 		SessionEndReason:             endReason,
 		ReconnectEligible:            reconnectEligible,
 		ReconnectUntil:               reconnectUntil,
+		RuntimeFacet:                 activeSessionRuntimeFacet(activeSess),
 	}
 }
 
@@ -1131,6 +1236,14 @@ func (s *gpuPoolService) Start(ctx context.Context, userID, serviceTag string) (
 			return nil, err
 		}
 		existing = resumed
+	}
+
+	if serviceTag == models.OCRGPUServiceTag && s.ocrDirectAPISessionEnabled(ctx) {
+		prepared, err := s.prepareDirectOCRRuntime(ctx, existing)
+		if err != nil {
+			return nil, err
+		}
+		existing = prepared
 	}
 
 	graceKey := s.graceDestroyKey(serviceTag)
@@ -1202,11 +1315,37 @@ func (s *gpuPoolService) Start(ctx context.Context, userID, serviceTag string) (
 	if err := s.ensureMeterTickScheduled(ctx, updated, userID); err != nil {
 		return nil, err
 	}
+	if serviceTag == models.OCRGPUServiceTag && s.ocrDirectAPISessionEnabled(ctx) {
+		updated, _ = s.poolRepo.UpdateActiveSession(ctx, serviceTag, userID, func(sess *models.GPUPoolSession) {
+			if strings.TrimSpace(sess.RuntimeFacet) == "" {
+				now := time.Now().UTC()
+				sess.RuntimeFacet = models.OCRRuntimeFacetDirectAPI
+				sess.RuntimeBoundAt = &now
+			}
+		})
+	}
 	updated, err = s.poolRepo.GetByServiceTag(ctx, serviceTag)
 	if err != nil {
 		return nil, err
 	}
 	return s.toStatus(ctx, updated, userID, gpuPoolStatusOpts{freshSessionStart: !alreadyActive}), nil
+}
+
+func (s *gpuPoolService) BindRuntimeFacet(ctx context.Context, serviceTag, userID, facet, reason string) (*models.GPUPoolStatusResponse, error) {
+	facet = strings.ToLower(strings.TrimSpace(facet))
+	if facet != models.OCRRuntimeFacetDirectAPI && facet != models.OCRRuntimeFacetGPUPool {
+		return nil, apperrors.NewAppError(apperrors.ErrValidation, 400, "unsupported runtime facet")
+	}
+	pool, err := s.poolRepo.UpdateActiveSession(ctx, serviceTag, userID, func(sess *models.GPUPoolSession) {
+		now := time.Now().UTC()
+		sess.RuntimeFacet = facet
+		sess.RuntimeBoundAt = &now
+		sess.RuntimeFailoverReason = strings.TrimSpace(reason)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.toStatus(ctx, pool, userID), nil
 }
 
 func (s *gpuPoolService) Stop(ctx context.Context, userID, serviceTag string) (*models.GPUPoolStatusResponse, error) {

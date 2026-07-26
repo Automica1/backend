@@ -862,6 +862,24 @@ func servicePolicySummary(policy *models.ServicePolicy, source string) models.AI
 		summary.StartupCredits = policy.Pricing.StartupCredits
 		summary.CreditsPerMinute = policy.Pricing.CreditsPerMinute
 	}
+	if policy.Runtime != nil {
+		runtime := *policy.Runtime
+		if policy.Runtime.FacetPriority != nil {
+			runtime.FacetPriority = append([]string{}, policy.Runtime.FacetPriority...)
+		}
+		if policy.Runtime.Facets != nil {
+			runtime.Facets = map[string]models.RuntimeFacet{}
+			for key, value := range policy.Runtime.Facets {
+				runtime.Facets[key] = value
+			}
+		}
+		if policy.Runtime.Safety != nil {
+			safety := *policy.Runtime.Safety
+			safety.ForbiddenRoutes = append([]string{}, policy.Runtime.Safety.ForbiddenRoutes...)
+			runtime.Safety = &safety
+		}
+		summary.Runtime = &runtime
+	}
 	return summary
 }
 

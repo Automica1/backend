@@ -82,7 +82,7 @@ func main() {
 	adminService := services.NewAdminService(auditRepo, runtimeLogRepo, userService, tokenService, planService, usageService, subService)
 	jobService := services.NewJobService(jobRepo)
 	gpuProvisionConfigService := services.NewGPUProvisionConfigService(gpuProvisionConfigRepo)
-	gpuPoolService := services.NewGPUPoolService(gpuPoolRepo, jobService, creditsService, gpuProvisionConfigService, cfg)
+	gpuPoolService := services.NewGPUPoolService(gpuPoolRepo, jobService, creditsService, gpuProvisionConfigService, cfg, betaServiceService)
 	aiSaaSService := services.NewAISaaSService(betaServiceRepo, betaKeyRepo, gpuPoolRepo, gpuProvisionConfigRepo, jobRepo, usageService, betaFeedbackRepo)
 	aiServicesFacade := services.NewAIServicesFacade(
 		aiSaaSService,

@@ -135,6 +135,9 @@ func (f *fakeAIServicesGPUPools) OnProvisionSkippedNoSessions(ctx context.Contex
 func (f *fakeAIServicesGPUPools) HandleProvisionNoSessions(ctx context.Context, serviceTag string, afterPipeline bool) (bool, error) {
 	return false, nil
 }
+func (f *fakeAIServicesGPUPools) BindRuntimeFacet(ctx context.Context, serviceTag, userID, facet, reason string) (*models.GPUPoolStatusResponse, error) {
+	return &models.GPUPoolStatusResponse{ServiceTag: serviceTag, RuntimeFacet: facet}, nil
+}
 
 type fakeAIServicesPoolGetter struct {
 	pool *models.GPUPool
