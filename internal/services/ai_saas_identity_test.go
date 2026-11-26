@@ -39,6 +39,21 @@ func TestAISaaSIdentityResolverMapsHistoricalSignatureBetaUsageName(t *testing.T
 	}
 }
 
+func TestAISaaSIdentityResolverIncludesLayoutDesign(t *testing.T) {
+	resolver := NewAISaaSIdentityResolver()
+	def, ok := resolver.Definition("layout-design")
+	if !ok {
+		t.Fatal("expected layout-design service definition")
+	}
+	if def.DisplayName != "AI Layout Designer" {
+		t.Fatalf("display name = %q", def.DisplayName)
+	}
+	resolved, ok, ambiguous := resolver.Resolve(aliasKindUsageName, "layout-design")
+	if !ok || ambiguous || resolved.APIID != "layout-design" {
+		t.Fatalf("usage alias resolved to %#v, ok=%v ambiguous=%v", resolved, ok, ambiguous)
+	}
+}
+
 func TestAISaaSSanitizeTextRedactsSecrets(t *testing.T) {
 	raw := "deploy failed access_key=AKIAABCDEFGHIJKLMNOP token=my-secret-value"
 	got := sanitizeAISaaSText(raw, 0)

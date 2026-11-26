@@ -38,6 +38,7 @@ type Handlers struct {
 	GPUPool               *handlers.GPUPoolHandler
 	AISaaS                *handlers.AISaaSHandler
 	AIServices            *handlers.AIServicesHandler
+	LayoutDesign          *handlers.LayoutDesignHandler
 }
 
 // Services struct to hold required services for middleware
@@ -97,6 +98,8 @@ func SetupRoutes(h *Handlers, s *Services) *chi.Mux {
 				// POST add credits - only accessible to admins
 				r.With(middleware.AdminOnly()).Post("/add", h.Credits.AddCredits)
 			})
+
+			r.Post("/layout-design/charge", h.LayoutDesign.ChargeGeneration)
 
 			// Subscription routes
 			r.Route("/subscription", func(r chi.Router) {
@@ -255,9 +258,9 @@ func SetupRoutes(h *Handlers, s *Services) *chi.Mux {
 					r.Route("/{apiId}", func(r chi.Router) {
 						r.Get("/", h.AIServices.GetService)
 						r.Put("/policy", h.AIServices.UpdatePolicy)
-					r.Put("/registry", h.AIServices.UpdateRegistry)
-					r.Get("/registry/images", h.AIServices.ListRegistryImages)
-					r.Put("/provision", h.AIServices.UpdateProvision)
+						r.Put("/registry", h.AIServices.UpdateRegistry)
+						r.Get("/registry/images", h.AIServices.ListRegistryImages)
+						r.Put("/provision", h.AIServices.UpdateProvision)
 						r.Put("/infrastructure/provision", h.AIServices.UpdateProvision)
 						r.Post("/access/keys", h.AIServices.IssueBetaKey)
 						r.Delete("/access/keys/{keyId}", h.AIServices.RevokeBetaKey)

@@ -159,6 +159,7 @@ func main() {
 		GPUPool:      gpuPoolHandler,
 		AISaaS:       handlers.NewAISaaSHandler(aiSaaSService),
 		AIServices:   handlers.NewAIServicesHandler(aiServicesFacade, betaFeedbackService, gpuPoolHandler),
+		LayoutDesign: handlers.NewLayoutDesignHandler(creditsService, userService, usageService),
 	}
 
 	// Verify handlers are initialized

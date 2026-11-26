@@ -212,8 +212,8 @@ func defaultAISaaSAliasDefinitions() []AISaaSAliasDefinition {
 			CatalogSlugs: []string{"signature-verification"},
 			// "signature-verification-beta" is a historical usage ServiceName still
 			// present in live usage data; keep it as an explicit compatibility alias.
-			UsageNames:           []string{"signature-verification", "signature-verification-beta"},
-			BetaServiceNames:     []string{"signature-verification"},
+			UsageNames:       []string{"signature-verification", "signature-verification-beta"},
+			BetaServiceNames: []string{"signature-verification"},
 			// vlm-e2e-gpu remains a beta-key / pool compat alias; canonical GPU tag is vlm-gpu.
 			BetaServiceTags:      []string{"signature-verification-beta", "vlm-gpu", "vlm-e2e-gpu"},
 			GPUServiceTags:       []string{"vlm-gpu"},
@@ -273,6 +273,15 @@ func defaultAISaaSAliasDefinitions() []AISaaSAliasDefinition {
 			UsageNames:           []string{"face-detect", "face-cropping", "face-detection"},
 			BetaServiceNames:     []string{"face-detect", "face-cropping", "face-detection"},
 			FeedbackServiceNames: []string{"face-detect", "face-cropping", "face-detection"},
+		},
+		{
+			APIID:                "layout-design",
+			Slug:                 "layout-design",
+			DisplayName:          "AI Layout Designer",
+			CatalogSlugs:         []string{"layout-design", "ai-layout-designer"},
+			UsageNames:           []string{"layout-design"},
+			BetaServiceNames:     []string{"layout-design"},
+			FeedbackServiceNames: []string{"layout-design"},
 		},
 		{
 			APIID:                "speech-to-text",
